@@ -1,0 +1,41 @@
+name: CloudLab Works Access
+options:
+  bundleIdPrefix: dev.cloudlabworks
+  deploymentTarget:
+    macOS: "14.0"
+targets:
+  CloudLab Works Access:
+    type: application
+    platform: macOS
+    deploymentTarget: "14.0"
+    sources:
+      - path: mac/App.swift
+      - path: mac/main.swift
+      - path: mac/Assets.xcassets
+      - path: mac/PrivacyInfo.xcprivacy
+        buildPhase: resources
+      - path: ui
+        type: folder
+        buildPhase: resources
+    settings:
+      base:
+        PRODUCT_NAME: CloudLab Works Access
+        PRODUCT_BUNDLE_IDENTIFIER: dev.cloudlabworks.home-lab-access
+        SWIFT_VERSION: "5.0"
+        INFOPLIST_FILE: mac/Info.plist
+        CODE_SIGN_ENTITLEMENTS: mac/Access.entitlements
+        CODE_SIGN_STYLE: Automatic
+        ENABLE_APP_SANDBOX: YES
+        ENABLE_HARDENED_RUNTIME: YES
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        MARKETING_VERSION: "0.1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        GENERATE_INFOPLIST_FILE: NO
+        COPY_PHASE_STRIP: YES
+schemes:
+  CloudLab Works Access:
+    build:
+      targets:
+        CloudLab Works Access: all
+    archive:
+      config: Release

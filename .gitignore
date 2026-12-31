@@ -1,0 +1,14 @@
+node_modules/
+build/
+.DS_Store
+xcuserdata/
+*.xcuserstate
+*.tgz
+*.app/
+*.xcarchive/
+*.log
+.npmrc
+.env*
+services.json
+.cloudlab-access/
+*.ics

@@ -2,7 +2,7 @@
 'use strict';
 const {spawn}=require('node:child_process');
 const {storage,serve}=require('../lib/local');
-const {status,summary,report,calendar}=require('../ui/model');
+const {status,history,summary,report,calendar}=require('../ui/model');
 const help = 'CloudLab Works Home/Lab Access Control\n\n'+
   '  home-lab-access                     Open the local dashboard\n'+
   '  home-lab-access --no-open           Print a private link instead\n'+
@@ -10,7 +10,9 @@ const help = 'CloudLab Works Home/Lab Access Control\n\n'+
   '  home-lab-access --count             Print number needing attention\n'+
   '  home-lab-access --due               Output due and flagged services as JSON\n'+
   '  home-lab-access --list              List service IDs with status as JSON\n'+
-  '  home-lab-access --report ID ok|fail Record a local check-in\n'+
+  '  home-lab-access --operational       Current failed, held, invalid or late checks\n'+
+  '  home-lab-access --history           Earlier failed or held reports as JSON\n'+
+  '  home-lab-access --report ID ok|fail|held  Record the actual outcome\n'+
   '  home-lab-access --calendar          Print future dates in iCalendar format\n'+
   '  home-lab-access --version           Print the installed version\n\n'+
   'Set CLW_ACCESS_DIR to a private absolute folder to change storage.';
@@ -31,10 +33,12 @@ async function main(args){
   switch(cmd){
     case '--count':return console.log(summary(state,now).attention);
     case '--summary':return console.log(JSON.stringify(summary(state,now)));
+    case '--history':return console.log(JSON.stringify(history(state)));
+    case '--operational':
     case '--list':
     case '--due':{
       const rows=state.items.map(x=>({id:x.id,name:x.name,area:x.area,...status(x,now)}))
-        .filter(s=>cmd==='--list'||s.rank<3).sort((a,b)=>a.rank-b.rank||(a.days??Infinity)-(b.days??Infinity));
+        .filter(s=>cmd==='--operational'?s.critical:cmd==='--list'||s.rank<3).sort((a,b)=>a.rank-b.rank||(a.days??Infinity)-(b.days??Infinity));
       return console.log(JSON.stringify(rows));
     }
     case '--report':

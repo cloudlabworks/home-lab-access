@@ -1,6 +1,6 @@
 {
   "name": "@cloudlabworks/home-lab-access",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Local service rotation planner and expiry tracker for Home Assistant, smart homes and homelabs.",
   "license": "MIT",
   "author": "CloudLab Works",

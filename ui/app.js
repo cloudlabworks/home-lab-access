@@ -93,8 +93,8 @@ async function commit(create,message,id){
 }
 function change(action,x,message=action){return commit(()=>M.update(current(),action,x),message,action==='Removed'?'':x.id)}
 function mark(x,signal){return commit(()=>M.report(current(),x.id,signal),'Check-in recorded',x.id)}
-function go(to){
-  tab=to;area='All';filter='All';selected='';query='';render();window.scrollTo(0,0);$('main').scrollTop=0;
+function go(to,scope='All'){
+  tab=to;area='All';filter=scope;selected='';query='';render();window.scrollTo(0,0);$('main').scrollTop=0;
 }
 function sample(){
   if(example){example=null;go('Overview');return}
@@ -104,6 +104,12 @@ function sample(){
     if(c){row.signal='ok';row.last=new Date(Date.now()-1800000).toISOString()}
     example=M.update(example,'Added',row,new Date(Date.now()-(i+1)*3600000));
   }
+  const backup=example.items.find(x=>x.kind==='Scheduled job');
+  const storage=example.items.find(x=>x.name==='Backup storage');
+  example=M.update(example,'Updated',{...storage,hours:26},new Date(Date.now()-30*3600000));
+  example=M.report(example,storage.id,'fail',new Date(Date.now()-27*3600000));
+  example=M.report(example,storage.id,'ok',new Date(Date.now()-2*3600000));
+  example=M.report(example,backup.id,'held',new Date(Date.now()-15*60000));
   example.history.sort((a,b)=>b.at.localeCompare(a.at));go('Overview');
 }
 function render(){
@@ -113,13 +119,17 @@ function render(){
     const v=btn(name,()=>go(name),name===tab?'active':'',glyph);
     v.setAttribute('aria-label',name);
     if(name===tab)v.setAttribute('aria-current','page');
+    if(name==='Check-ins'){
+      const count=M.summary(current()).checkProblems;
+      if(count)v.append(span('bubble',count));
+    }
     if(name==='Rotations'&&current().items.some(x=>x.step>=0))v.append(span('bubble',current().items.filter(x=>x.step>=0).length));
     return v;
   }));
   $('private').replaceChildren(btn(example?'Close example':'Try example',sample,'try',example?'x':'lab'),d('local',icon('lock',14),'Stored on this device'));
   $('demo').replaceChildren(...(example?[d('demo',span('',b('Example workspace'),'  •  Changes disappear when you exit.'),btn('Exit example',sample,'small'))]:[]));
   const headings={'Overview':'Service overview','Rotations':'Rotations','Check-ins':'Service check-ins','Activity':'Activity','Data & privacy':'Data & privacy'};
-  const sub={'Overview':'Keep track of renewals and access reviews.','Rotations':'Work through each replacement before you retire old access.','Check-ins':'See which jobs reported success and which went quiet.','Activity':'The last 250 changes saved in this workspace.','Data & privacy':'Your workspace stays on this device.'};
+  const sub={'Overview':'Keep track of renewals and access reviews.','Rotations':'Work through each replacement before you retire old access.','Check-ins':'Current issues count services. History keeps earlier failed and held reports.','Activity':'The last 250 changes saved in this workspace.','Data & privacy':'Your workspace stays on this device.'};
   $('heading').replaceChildren(d('',el('h1','',headings[tab]),p(sub[tab])));
   if(!['Data & privacy','Activity'].includes(tab))$('heading').append(btn('Add service',()=>edit(), 'primary','plus'));
   $('body').replaceChildren();
@@ -128,7 +138,7 @@ function render(){
     const list=current().history;
     $('body').append(list.length?d('card events',list.map(r=>d('event',span('tile',icon('history')),d('',b(r.action),p(r.name)),span('muted',time(r.at))))):empty('No activity yet','Changes and check-ins will appear here.'));return;
   }
-  if(!current().items.length){start();return}
+  if(!current().items.length&&tab!=='Check-ins'){start();return}
   if(tab==='Overview'){
     const s=M.summary(current());
     const chips=[['All','Services',s.total,'lab'],['Urgent','Urgent',s.urgent,'warn'],['Upcoming','Due soon',s.upcoming,'calendar'],['On track','On track',s.onTrack,'shield']];
@@ -136,6 +146,37 @@ function render(){
       const v=btn('',()=>{filter=key;selected='';render()},'metric m'+glyph+(filter===key?' chosen':''));
       v.setAttribute('aria-pressed',filter===key);v.append(d('metricLabel',icon(glyph),label),b(n));return v;
     })));
+  }
+  const counts=M.summary(current());
+  const tracked=current().items.filter(x=>x.hours).length;
+  if(tab==='Overview'&&(tracked||counts.historicalFailures)){
+    const strip=d('checkStrip',d('checkIntro',icon('pulse'),b('Check-ins')),
+      btn('Current issues · '+counts.checkProblems,()=>go('Check-ins','Current'),'checkLink'+(counts.checkProblems?' attention':'')),
+      btn('History · '+counts.historicalFailures,()=>go('Check-ins','History'),'checkLink','history'));
+    if(counts.awaiting)strip.append(btn('Awaiting first report · '+counts.awaiting,()=>go('Check-ins'),'checkLink'));
+    $('body').append(strip);
+  }
+  if(tab==='Check-ins'){
+    const nav=d('checkFilters');
+    for(const [key,title,n] of [['All','All checks',tracked],['Current','Current issues',counts.checkProblems],['History','History',counts.historicalFailures]]){
+      const button=btn('',()=>go('Check-ins',key),key===filter?'chosen':'');
+      button.append(title,span('count',n));button.setAttribute('aria-pressed',String(key===filter));nav.append(button);
+    }
+    $('body').append(nav);
+    if(filter==='History'){
+      const rows=M.history(current());
+      const stamp=at=>new Date(at).toLocaleString(undefined,{year:'numeric',month:'short',day:'numeric',hour:'numeric',minute:'2-digit'});
+      $('body').append(p('Earlier problems in the last 250 events. A later pass records a recovery at that time. Older backups may lack a service ID.'),
+        rows.length?d('card pastList',rows.map(event=>d('pastRow',span('tile',icon('history')),
+          d('pastName',b(event.name),p(event.action+' · '+stamp(event.at))),span('pastOutcome',event.outcome)))) :
+          empty('No earlier problems','When a new check replaces a failed or held report, the earlier event appears here.'));
+      return;
+    }
+    if(filter==='Current'&&!counts.checkProblems){
+      $('body').append(empty('No current check issues',counts.awaiting?counts.awaiting+' awaiting a first report. Check dates separately in Overview.':
+        'Expiry dates and access reviews remain in Overview.',btn('View all checks',()=>go('Check-ins'),'primary')));
+      return;
+    }
   }
   const text=el('input','search'); text.type='search';text.placeholder='Find a service or owner';text.value=query;text.setAttribute('aria-label','Find a service or owner');
   text.oninput=()=>{query=text.value;selected='';listView()};
@@ -156,7 +197,7 @@ function listView(){
   const rows=current().items.map(x=>({x,s:M.status(x,now)})).filter(({x,s})=>
     (!query||[x.name,x.kind,x.uses,x.owner].join(' ').toLowerCase().includes(query.toLowerCase()))&&(area==='All'||area===x.area)
     && (tab!=='Rotations'||x.step>=0)&&(tab!=='Check-ins'||x.hours)
-    && (filter==='All'||(filter==='Urgent'&&s.rank===0)||(filter==='Upcoming'&&s.soon)||(filter==='On track'&&s.rank===3)))
+    && (filter==='All'||(filter==='Current'&&s.critical)||(filter==='Urgent'&&s.rank===0)||(filter==='Upcoming'&&s.soon)||(filter==='On track'&&s.rank===3)))
     .sort((a,b)=>a.s.rank-b.s.rank||(a.s.days??Infinity)-(b.s.days??Infinity)||a.x.name.localeCompare(b.x.name));
   const dest=$('results');
   if(!rows.length){
@@ -188,7 +229,7 @@ function details(x,s){
   if(x.check)panel.append(d('note',span('muted','How to verify'),p(x.check)));
   if(x.hours){
     panel.append(d('note',span('muted','Expected every '+x.hours+'h'),p(s.check+(x.last?' · '+time(x.last):'')),
-      d('group',btn('Passed',()=>mark(x,'ok'),'small','done'),btn('Failed',()=>mark(x,'fail'),'small','x'))));
+      d('group checkButtons',btn('Passed',()=>mark(x,'ok'),'small','done'),btn('Failed',()=>mark(x,'fail'),'small','x'),btn('Held',()=>mark(x,'held'),'small','lock'))));
   }
   const actions=d('actions');
   if(x.step<0){
@@ -314,7 +355,7 @@ function privacy(){
   if(!native)page.append(d('card setting',h('Local automation'),p('Use the installed command on this computer. The count can feed a dashboard or a Home Assistant sensor. Report a job result using its ID from the list.'),el('pre','','home-lab-access --count\nhome-lab-access --list\nhome-lab-access --report ID ok\nhome-lab-access --report ID fail')));
   page.append(d('card setting',h('Privacy policy'),p('CloudLab Works Access stores labels, dates and activity on this computer. There is no account, telemetry or provider connection. CloudLab Works receives none of this data. Exported files and calendars follow the privacy settings of the destinations you choose.'),
     p('Never enter credentials. Service names and operational details can still be sensitive. Remove individual services in Edit or clear this workspace. Clearing it leaves external backups and calendar entries alone.'),
-    p('CloudLab Works · cloudlabworks.dev/contact · Version 0.1.0'),
+    p('CloudLab Works · cloudlabworks.dev/contact · Version 0.2.0'),
     btn('Clear workspace',()=>confirmAction('Clear this workspace?','All local services and activity will be removed. Export a backup first if you need to restore them.', 'Clear everything',()=>commit(()=>({...M.empty(),rev:current().rev+1}),'Workspace cleared',''),true),'red')));
   $('body').append(page);
 }

@@ -123,3 +123,77 @@ test('CLI works without a server and summary hides all labels',t=>{
   run('--report',x.id,'fail');assert.equal(JSON.parse(run('--due'))[0].name,x.name);
   assert.equal(run('--summary').includes(x.name),false);
 });
+
+test('held work is operational until another report supersedes it, independently of expiry',()=>{
+  const x=item({hours:24,interval:0,expiry:M.add(day,-1)});
+  let db=M.report(sample(x),x.id,'held',now);
+  assert.equal(M.summary(db,now).held,1);
+  assert.equal(M.summary(db,now).attention,1);
+  assert.deepEqual(M.history(db),[]);
+  const retry=new Date(+now+5000);
+  db=M.report(db,x.id,'ok',retry);
+  assert.equal(M.summary(db,retry).checkProblems,0);
+  assert.equal(M.summary(db,retry).urgent,1);
+  assert.equal(M.summary(db,retry).historicalFailures,1);
+  assert.equal(M.history(db,retry)[0].outcome,'Later passed');
+  assert.equal(M.validate(db).history[1].serviceId,x.id);
+});
+test('a failed check stays current with an old timestamp and with a truncated history',()=>{
+  const x=item({hours:12,interval:0});
+  const db=M.report(sample(x),x.id,'fail',now);
+  const late=new Date(+now+40*86400000);
+  assert.equal(M.summary(db,late).checkProblems,1);
+  assert.equal(M.summary({...db,history:[]},late).checkProblems,1);
+  assert.equal(M.history(db).length,0);
+  assert.equal(M.history(M.report(db,x.id,'fail',late))[0].outcome,'Superseded');
+});
+test('same names and old backups do not invent recovery',()=>{
+  const x=item({hours:24,interval:0}),y={...x,id:randomUUID()};
+  let db=M.update(sample(x),'Added',y,now);
+  db=M.report(db,x.id,'fail',now);
+  db=M.report(db,y.id,'ok',new Date(+now+2000));
+  assert.deepEqual(M.history(db),[]);
+  db=M.update(db,'Removed',db.items[0],new Date(+now+5000));
+  assert.equal(M.history(db)[0].outcome,'Removed');
+  delete db.history[2].serviceId;
+  assert.equal(M.history(M.validate(db))[0].outcome,'Legacy record');
+  db.history[2].serviceId='bad ID';
+  assert.throws(()=>M.validate(db));
+});
+test('only current problems feed live counts, history survives restore and renaming',()=>{
+  const x=item({hours:24,interval:0});
+  let db=M.report(sample(x),x.id,'fail',now);
+  db=M.update(db,'Updated',{...db.items[0],name:'Renamed'},new Date(+now+1));
+  assert.equal(M.history(db).length,0);
+  const later=new Date(+now+2000);
+  db=M.report(db,x.id,'ok',later);
+  const restored=M.update(M.empty(),'Restored backup',db,later);
+  assert.equal(M.history(restored)[0].name,x.name);
+  assert.equal(M.summary(restored,later).attention,0);
+  assert.equal(M.summary(restored,later).historicalFailures,1);
+  assert.throws(()=>M.report(db,x.id,'skip',now));
+});
+test('CLI separates live issues and prior failures without exposing names in summary',t=>{
+  const root=dir(t),x=item({name:'Workshop sensor',interval:0,hours:24});
+  storage(root).write(sample(x));
+  const run=(...args)=>JSON.parse(execFileSync(process.execPath,[path.resolve(__dirname,'../bin/home-lab-access.js'),...args],{env:{...process.env,CLW_ACCESS_DIR:root},encoding:'utf8'}));
+  assert.equal(run('--summary').awaiting,1);
+  run('--report',x.id,'held');
+  assert.equal(run('--operational')[0].check,'Work held');
+  assert.equal(run('--history').length,0);
+  run('--report',x.id,'ok');
+  assert.equal(run('--operational').length,0);
+  assert.equal(run('--history')[0].action,'Check held');
+  assert.equal(run('--count'),0);
+  assert.equal(JSON.stringify(run('--summary')).includes(x.name),false);
+});
+
+test('a current legacy failure is not counted twice and an invalid future pass cannot prove recovery',()=>{
+  const x=item({hours:24,interval:0});
+  let db=M.report(sample(x),x.id,'fail',now);
+  const earlier=M.report(db,x.id,'ok',new Date(+now+99999));
+  assert.notEqual(M.history(earlier,now)[0].outcome,'Later passed');
+  delete db.history[0].serviceId;
+  assert.deepEqual(M.history(M.validate(db),now),[]);
+  assert.equal(M.summary(db,now).checkProblems,1);
+});

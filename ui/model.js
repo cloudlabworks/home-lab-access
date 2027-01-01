@@ -7,7 +7,7 @@
 })(globalThis, function () {
   const areas = ['Home','Lab','Shared'];
   const kinds = ['API token','OAuth client','Certificate','Password','Access key','Subscription','Access review','Scheduled job'];
-  const actions = ['Added','Updated','Started rotation','Checked replacement','Completed rotation','Cancelled rotation','Review recorded','Check passed','Check failed','Renewed','Removed','Restored backup'];
+  const actions = ['Added','Updated','Started rotation','Checked replacement','Completed rotation','Cancelled rotation','Review recorded','Check passed','Check failed','Check held','Renewed','Removed','Restored backup'];
   const steps = [
     'Make a recovery plan and confirm who uses this service.',
     'Prepare the replacement in the provider and store it in your vault.',
@@ -67,7 +67,7 @@
       owner:text(v.owner,40),uses:text(v.uses,140),check:text(v.check,180),
       expiry:v.expiry, since:v.since,interval:num(v.interval,0,3650,'Review interval'),
       lead:num(v.lead,0,365,'Warning time'), step:num(v.step,-1,steps.length,'Progress'),
-      hours:num(v.hours,0,8760,'Check interval'),last:stamp(v.last),signal:choice(v.signal,['','ok','fail'])
+      hours:num(v.hours,0,8760,'Check interval'),last:stamp(v.last),signal:choice(v.signal,['','ok','fail','held'])
     };
     dayNum(row.since);
     if(row.expiry!=='')dayNum(row.expiry);
@@ -88,9 +88,11 @@
       return row;
     });
     const history=v.history.map(x=>{
-      keys(x,['at','name','action']);
+      keys(x,['at','name','action','serviceId']);
       if(!x.at)issue('Missing event time.');
-      return {at:stamp(x.at),name:text(x.name,64,true),action:choice(x.action,actions)};
+      const event={at:stamp(x.at),name:text(x.name,64,true),action:choice(x.action,actions)};
+      if(x.serviceId!==undefined)event.serviceId=ident(x.serviceId);
+      return event;
     });
     return {format:1,rev:num(v.rev,0,2147483646,'Revision'),items,history};
   }
@@ -124,7 +126,9 @@
       } else copy.items.push(x);
       name=x.name;
     }
-    copy.history.unshift({at:now.toISOString(),name,action});
+    const event={at:now.toISOString(),name,action};
+    if(['Check failed','Check held','Check passed'].includes(action))event.serviceId=row.id;
+    copy.history.unshift(event);
     copy.history.length=Math.min(250,copy.history.length);
     copy.rev++;
     return validate(copy);
@@ -132,8 +136,8 @@
   function report(state,id,value,now=new Date()){
     const row=state.items.find(x=>x.id===id);
     if(!row||!row.hours) issue('Select a service with check-ins enabled.');
-    choice(value,['ok','fail']);
-    return update(state,value==='ok'?'Check passed':'Check failed',{...row,last:now.toISOString(),signal:value},now);
+    choice(value,['ok','fail','held']);
+    return update(state,{ok:'Check passed',fail:'Check failed',held:'Check held'}[value],{...row,last:now.toISOString(),signal:value},now);
   }
   function status(x,now=new Date()){
     const today=localDay(now);
@@ -142,7 +146,7 @@
     const days=date?dayNum(date)-dayNum(today):null;
     const type=!date?'':date===x.expiry?'Expiry':'Review';
     const age=x.last?(+now-Date.parse(x.last))/3600000:null;
-    const check=!x.hours?'':x.signal==='fail'?'Check failed':!x.last?'Awaiting check':age<0?'Check time invalid':age>=x.hours?'Check overdue':'Check passed';
+    const check=!x.hours?'':x.signal==='fail'?'Check failed':x.signal==='held'?'Work held':!x.last?'Awaiting check':age<0?'Check time invalid':age>=x.hours?'Check overdue':'Check passed';
     const critical=!!check&&!['Check passed','Awaiting check'].includes(check);
     const overdue=!!date&&days<=0;
     const soon=!!date&&days>0&&days<=x.lead;
@@ -152,10 +156,41 @@
     const label=critical?check:overdue?(days===0?type+' today':type==='Expiry'?'Expired':'Review overdue'):working?'Rotating':check==='Awaiting check'?check:soon?type+' soon':'On track';
     return {date,days,type,review,timing,check,rank,label,working,overdue,critical,soon};
   }
+  // Current problems come only from the latest service state. The bounded log
+  // can be truncated, restored, or contain old names, so it never drives alerts.
+  function history(state,now=new Date()){
+    const byId=new Map(state.items.map(x=>[x.id,x]));
+    const seen=new Set(),old=[];
+    // An exact, unique match lets us avoid listing the current report a second
+    // time on upgrade. Never join older events to a service just by its name.
+    const key=(name,at,signal)=>JSON.stringify([name,at,signal]);
+    const last=new Map();
+    for(const x of state.items)if(x.hours&&x.last){
+      const k=key(x.name,x.last,x.signal);
+      last.set(k,last.has(k)?null:x);
+    }
+    for(const event of state.history){
+      if(!['Check failed','Check held'].includes(event.action))continue;
+      const kind=event.action==='Check failed'?'fail':'held';
+      const row=event.serviceId?byId.get(event.serviceId):last.get(key(event.name,event.at,kind));
+      if(row?.hours && row.signal===kind && row.last===event.at && !seen.has(row.id)){
+        seen.add(row.id);
+        continue;
+      }
+      // Version 0.1 events have no stable ID. Do not infer a recovery from a name.
+      const passed=row?.hours && row.signal==='ok' && row.last>event.at && Date.parse(row.last)<=+now;
+      const outcome=!event.serviceId?'Legacy record':!row?'Removed':!row.hours?'Monitoring off':
+        passed?'Later passed':row.last>event.at?'Superseded':'Earlier report';
+      old.push({...event,outcome});
+    }
+    return old;
+  }
   function summary(state,now=new Date()){
     const all=state.items.map(x=>status(x,now));
     const count=fn=>all.filter(fn).length;
-    return {total:all.length,attention:count(s=>s.rank<3),urgent:count(s=>s.rank===0),upcoming:count(s=>s.soon),rotating:count(s=>s.working),checkProblems:count(s=>s.critical),onTrack:count(s=>s.rank===3)};
+    return {total:all.length,attention:count(s=>s.rank<3),urgent:count(s=>s.rank===0),upcoming:count(s=>s.soon),rotating:count(s=>s.working),checkProblems:count(s=>s.critical),
+      held:count(s=>s.check==='Work held'),awaiting:count(s=>s.check==='Awaiting check'),
+      historicalFailures:history(state,now).length,onTrack:count(s=>s.rank===3)};
   }
   function calendar(items,now=new Date()){
     const lines=['BEGIN:VCALENDAR','VERSION:2.0','PRODID:-//CloudLab Works//Access//EN','CALSCALE:GREGORIAN'];
@@ -190,5 +225,5 @@
       }return res;
     }).join('\r\n')+'\r\n';
   }
-  return {areas,kinds,steps,presets,localDay,dayNum,add,empty,fresh,item,validate,status,summary,update,report,calendar};
+  return {areas,kinds,steps,presets,localDay,dayNum,add,empty,fresh,item,validate,status,history,summary,update,report,calendar};
 });
